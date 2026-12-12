@@ -50,6 +50,7 @@ FO_DELETE = 3
 FOF_ALLOWUNDO = 0x0040
 FOF_NOCONFIRMATION = 0x0010
 FOF_SILENT = 0x0004
+FOF_NOERRORUI = 0x0400
 
 
 class SHFILEOPSTRUCTW(ctypes.Structure):
@@ -105,13 +106,30 @@ def move_to_recycle_bin(path_str: str) -> tuple[bool, str]:
         op.wFunc = FO_DELETE
         op.pFrom = path_str + "\0\0"
         op.pTo = None
-        op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT
+        op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI
         res = ctypes.windll.shell32.SHFileOperationW(ctypes.byref(op))
         if res == 0 and not op.fAnyOperationsAborted:
             return True, "Moved to Recycle Bin"
         return False, f"Failed (code {res}) or file is in use"
     except Exception as exc:
         return False, str(exc)
+
+
+def _recycle_batch(paths: list[str]) -> bool:
+    """Send a batch of file paths to the Recycle Bin in a single Shell call."""
+    if not paths:
+        return True
+    try:
+        op = SHFILEOPSTRUCTW()
+        op.hwnd = None
+        op.wFunc = FO_DELETE
+        op.pFrom = "\0".join(paths) + "\0\0"
+        op.pTo = None
+        op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI
+        res = ctypes.windll.shell32.SHFileOperationW(ctypes.byref(op))
+        return res == 0 and not op.fAnyOperationsAborted
+    except Exception:
+        return False
 
 
 def delete_permanently(path_str: str) -> tuple[bool, str]:
@@ -146,6 +164,17 @@ def delete_permanently(path_str: str) -> tuple[bool, str]:
         return False, str(exc)
 
 
+def _is_file_unlocked(fp: Path) -> bool:
+    """Check if a file can be opened exclusively for deletion (not locked)."""
+    try:
+        with open(fp, "r+b"):
+            return True
+    except PermissionError:
+        return False
+    except OSError:
+        return False
+
+
 def clear_folder_contents(folder_path: str, to_recycle: bool) -> tuple[bool, str]:
     """Delete contents inside a folder without deleting the root folder itself."""
     p = Path(folder_path)
@@ -153,16 +182,80 @@ def clear_folder_contents(folder_path: str, to_recycle: bool) -> tuple[bool, str
         return False, "Folder does not exist"
     deleted_any = False
     skipped = 0
+
     for child in list(p.iterdir()):
-        ok, _ = (
-            move_to_recycle_bin(str(child))
-            if to_recycle
-            else delete_permanently(str(child))
-        )
+        if not to_recycle:
+            ok, _ = delete_permanently(str(child))
+            if ok:
+                deleted_any = True
+            else:
+                skipped += 1
+            continue
+
+        # Fast path: try recycling the top-level child directly
+        ok, _ = move_to_recycle_bin(str(child))
         if ok:
             deleted_any = True
+            continue
+
+        # Fallback for folders with locked files or deep/long paths:
+        # batch-recycle unlocked files, and unlink deep cache files if Shell rejects long paths
+        if child.is_dir():
+            batch: list[str] = []
+            for root, dirs, files in os.walk(child, topdown=False):
+                for fname in files:
+                    fp = Path(root) / fname
+                    fp_str = str(fp)
+                    if len(fp_str) < 250 and _is_file_unlocked(fp):
+                        batch.append(fp_str)
+                        if len(batch) >= 150:
+                            if _recycle_batch(batch):
+                                deleted_any = True
+                            else:
+                                for one in batch:
+                                    ok1, _ = move_to_recycle_bin(one)
+                                    if ok1:
+                                        deleted_any = True
+                                    else:
+                                        try:
+                                            Path(one).unlink()
+                                            deleted_any = True
+                                        except Exception:
+                                            skipped += 1
+                            batch.clear()
+                    else:
+                        try:
+                            fp.unlink()
+                            deleted_any = True
+                        except Exception:
+                            skipped += 1
+                if batch:
+                    if _recycle_batch(batch):
+                        deleted_any = True
+                    else:
+                        for one in batch:
+                            ok1, _ = move_to_recycle_bin(one)
+                            if ok1:
+                                deleted_any = True
+                            else:
+                                try:
+                                    Path(one).unlink()
+                                    deleted_any = True
+                                except Exception:
+                                    skipped += 1
+                    batch.clear()
+                for dname in dirs:
+                    try:
+                        (Path(root) / dname).rmdir()
+                    except Exception:
+                        pass
+            try:
+                child.rmdir()
+            except Exception:
+                pass
         else:
             skipped += 1
+
     if deleted_any and skipped == 0:
         return True, "Fully cleaned"
     if deleted_any:
@@ -197,8 +290,8 @@ def get_drives_info() -> list[dict]:
     return drives
 
 
-def dir_size_bytes(path: Path, max_depth: int = 10) -> int:
-    """Fast recursive directory size calculation using os.scandir."""
+def dir_size_bytes(path: Path | str, max_depth: int = 8) -> int:
+    """Fast recursive directory size calculation using string paths and os.scandir."""
     total = 0
     try:
         with os.scandir(path) as it:
@@ -207,7 +300,7 @@ def dir_size_bytes(path: Path, max_depth: int = 10) -> int:
                     if entry.is_file(follow_symlinks=False):
                         total += entry.stat(follow_symlinks=False).st_size
                     elif entry.is_dir(follow_symlinks=False) and max_depth > 0:
-                        total += dir_size_bytes(Path(entry.path), max_depth - 1)
+                        total += dir_size_bytes(entry.path, max_depth - 1)
                 except OSError:
                     pass
     except OSError:
@@ -241,65 +334,86 @@ SKIP_DRIVE_DIRS = {
     "msocache",
 }
 
+SKIP_WALK_DIRS = SKIP_DRIVE_DIRS | {
+    "node_modules",
+    ".git",
+    ".venv",
+    "venv",
+    "__pycache__",
+    ".next",
+    ".nuxt",
+}
+
 
 def scan_other_drive(drive_letter: str, drive_root: str, report) -> list[dict]:
-    """Scan large files (>=200 MB) and large root folders (>=1 GB) on non-system drives."""
+    """Single-pass scan for large files (>=200 MB) and large root folders (>=1 GB)."""
     results = []
-    root_path = Path(drive_root)
-    if not root_path.exists():
+    if not os.path.exists(drive_root):
         return results
 
     report(f"Scanning drive {drive_letter} (large folders & files)...")
     large_files = []
 
-    def walk_limited(current: Path, depth: int):
-        if depth < 0:
-            return
+    def walk_and_sum(current: str, depth: int) -> int:
+        subtotal = 0
         try:
             with os.scandir(current) as it:
                 for entry in it:
                     name_low = entry.name.lower()
-                    if entry.is_dir(follow_symlinks=False):
-                        if name_low in SKIP_DRIVE_DIRS or name_low.startswith("$"):
-                            continue
-                        walk_limited(Path(entry.path), depth - 1)
-                    elif entry.is_file(follow_symlinks=False):
-                        try:
+                    try:
+                        if entry.is_file(follow_symlinks=False):
                             st = entry.stat(follow_symlinks=False)
-                            if st.st_size >= 200 * 1024**2:
+                            sz = st.st_size
+                            subtotal += sz
+                            if sz >= 200 * 1024**2:
                                 mtime = datetime.datetime.fromtimestamp(st.st_mtime).strftime("%d %b %Y")
-                                ext = Path(entry.name).suffix.lower()
+                                ext = os.path.splitext(name_low)[1]
                                 tag = "Installer/ISO" if ext in {".exe", ".msi", ".iso"} else "Large file"
-                                large_files.append((entry.path, entry.name, st.st_size, mtime, tag))
-                        except OSError:
-                            pass
+                                large_files.append((entry.path, entry.name, sz, mtime, tag))
+                        elif entry.is_dir(follow_symlinks=False) and depth > 0:
+                            if name_low in SKIP_WALK_DIRS or name_low.startswith("$"):
+                                continue
+                            subtotal += walk_and_sum(entry.path, depth - 1)
+                    except OSError:
+                        pass
         except OSError:
             pass
+        return subtotal
 
     try:
-        for entry in os.scandir(root_path):
-            if entry.is_dir(follow_symlinks=False):
-                if entry.name.lower() in SKIP_DRIVE_DIRS or entry.name.startswith("$"):
-                    continue
-                sz = dir_size_bytes(Path(entry.path), max_depth=4)
-                if sz >= 1024**3:
-                    results.append(
-                        {
-                            "group": "Other Drives",
-                            "risk": "danger",
-                            "name": f"[{drive_letter}] Folder: {entry.name}",
-                            "path": entry.path,
-                            "size": sz,
-                            "desc": f"DO NOT DELETE BLINDLY: large folder on {drive_letter} — inspect contents first!",
-                            "checked": False,
-                            "keep_folder": False,
-                            "is_recycle_bin": False,
-                        }
-                    )
+        with os.scandir(drive_root) as it:
+            for entry in it:
+                name_low = entry.name.lower()
+                try:
+                    if entry.is_file(follow_symlinks=False):
+                        st = entry.stat(follow_symlinks=False)
+                        if st.st_size >= 200 * 1024**2:
+                            mtime = datetime.datetime.fromtimestamp(st.st_mtime).strftime("%d %b %Y")
+                            ext = os.path.splitext(name_low)[1]
+                            tag = "Installer/ISO" if ext in {".exe", ".msi", ".iso"} else "Large file"
+                            large_files.append((entry.path, entry.name, st.st_size, mtime, tag))
+                    elif entry.is_dir(follow_symlinks=False):
+                        if name_low in SKIP_DRIVE_DIRS or name_low.startswith("$"):
+                            continue
+                        sz = walk_and_sum(entry.path, depth=4)
+                        if sz >= 1024**3:
+                            results.append(
+                                {
+                                    "group": "Other Drives",
+                                    "risk": "danger",
+                                    "name": f"[{drive_letter}] Folder: {entry.name}",
+                                    "path": entry.path,
+                                    "size": sz,
+                                    "desc": f"DO NOT DELETE BLINDLY: large folder on {drive_letter} — inspect contents first!",
+                                    "checked": False,
+                                    "keep_folder": False,
+                                    "is_recycle_bin": False,
+                                }
+                            )
+                except OSError:
+                    pass
     except OSError:
         pass
-
-    walk_limited(root_path, depth=5)
     large_files.sort(key=lambda x: x[2], reverse=True)
     for fpath, fname, sz, mtime, tag in large_files[:25]:
         results.append(
@@ -808,13 +922,17 @@ class SmartCleanApp(tk.Tk):
         # 2. Footer Action Bar (packed bottom-first for rock-solid anchoring)
         footer_wrap = tk.Frame(self, bg=SURFACE)
         footer_wrap.pack(fill=tk.X, side=tk.BOTTOM)
-        self.footer_divider = tk.Frame(footer_wrap, bg=BORDER, height=1)
-        self.footer_divider.pack(fill=tk.X)
 
-        self.progress = ttk.Progressbar(
-            footer_wrap, style="Slim.Horizontal.TProgressbar", mode="indeterminate"
+        # Custom 3px Canvas progress bar (zero ttk glitch)
+        self.prog_canvas = tk.Canvas(
+            footer_wrap, height=3, bg=BORDER, highlightthickness=0, bd=0
         )
-        # Progressbar hidden when idle so no stray blue block appears
+        self.prog_canvas.pack(fill=tk.X)
+        self._prog_bar_id = self.prog_canvas.create_rectangle(
+            0, 0, 0, 3, fill=ACCENT, outline=""
+        )
+        self._prog_anim_job = None
+        self._prog_pos = 0.0
 
         footer = tk.Frame(footer_wrap, bg=SURFACE, padx=24, pady=12)
         footer.pack(fill=tk.X)
@@ -1116,10 +1234,40 @@ class SmartCleanApp(tk.Tk):
         self.canvas.yview_scroll(int(-1 * (event.delta / 120)), "units")
 
     def _toggle_recycle(self, _event=None):
+        if self.is_busy:
+            return
         self.recycle_enabled = not self.recycle_enabled
         self.rb_chk_lbl.config(
             image=self.img_chk_on if self.recycle_enabled else self.img_chk_off
         )
+
+    def _start_prog_indeterminate(self):
+        self._stop_prog()
+        self._prog_pos = 0.0
+        self._tick_prog()
+
+    def _tick_prog(self):
+        w = max(1, self.prog_canvas.winfo_width())
+        seg = max(80, int(w * 0.24))
+        x1 = int(self._prog_pos * (w + seg)) - seg
+        x2 = x1 + seg
+        self.prog_canvas.coords(self._prog_bar_id, max(0, x1), 0, min(w, x2), 3)
+        self._prog_pos += 0.025
+        if self._prog_pos > 1.0:
+            self._prog_pos = 0.0
+        self._prog_anim_job = self.after(16, self._tick_prog)
+
+    def _set_prog_determinate(self, step: int, total: int):
+        self._stop_prog()
+        w = max(1, self.prog_canvas.winfo_width())
+        fill_w = int(w * min(1.0, step / max(1, total)))
+        self.prog_canvas.coords(self._prog_bar_id, 0, 0, fill_w, 3)
+
+    def _stop_prog(self):
+        if self._prog_anim_job is not None:
+            self.after_cancel(self._prog_anim_job)
+            self._prog_anim_job = None
+        self.prog_canvas.coords(self._prog_bar_id, 0, 0, 0, 3)
 
     # -----------------------------------------------------------------------
     # Storage Ring & Drive Selector Chips
@@ -1281,6 +1429,8 @@ class SmartCleanApp(tk.Tk):
             )
 
     def set_filter(self, name: str):
+        if self.is_busy:
+            return
         self.active_filter = name
         self._style_filter_chips()
         self._render_cards()
@@ -1297,13 +1447,19 @@ class SmartCleanApp(tk.Tk):
             return
 
         self.is_busy = True
+        self.has_scanned = False
+        self.items = []
+        self.active_filter = "All"
+        self.res_count_lbl.config(text="")
+        self.selected_label.config(text="0 B  •  0 selected", fg=MUTED)
+        self._style_filter_chips()
+        self._render_cards()
+
         self.start_scan_btn.configure_btn(enabled=False, text="Scanning...")
         self.clean_btn.configure_btn(enabled=False)
         self.warn_banner.pack_forget()
         self.header_status.config(text="Scanning...", fg=ACCENT)
-        self.progress.pack(fill=tk.X, after=self.footer_divider)
-        self.progress.config(mode="indeterminate")
-        self.progress.start(10)
+        self._start_prog_indeterminate()
         drives_copy = set(self.selected_drives)
 
         def worker():
@@ -1318,8 +1474,7 @@ class SmartCleanApp(tk.Tk):
         threading.Thread(target=worker, daemon=True).start()
 
     def _on_scan_done(self, found: list[dict], scanned_drives: set[str]):
-        self.progress.stop()
-        self.progress.pack_forget()
+        self._stop_prog()
         self.items = found
         self.is_busy = False
         self.has_scanned = True
@@ -1351,21 +1506,38 @@ class SmartCleanApp(tk.Tk):
             holder = tk.Frame(self.cards_frame, bg=SURFACE, padx=28, pady=48,
                               highlightthickness=1, highlightbackground=BORDER)
             holder.pack(fill=tk.X, pady=40)
-            tk.Label(
-                holder,
-                text="Ready to Analyze Storage",
-                font=("Segoe UI Semibold", 13),
-                fg=TEXT,
-                bg=SURFACE,
-            ).pack()
-            tk.Label(
-                holder,
-                text="Choose one or more target drives on the left panel, then click\n“Scan Selected Drives” to inspect junk files and large folders.",
-                font=("Segoe UI", 9),
-                fg=MUTED,
-                bg=SURFACE,
-                justify=tk.CENTER,
-            ).pack(pady=(8, 0))
+            if self.is_busy:
+                tk.Label(
+                    holder,
+                    text="Scanning Storage...",
+                    font=("Segoe UI Semibold", 13),
+                    fg=ACCENT,
+                    bg=SURFACE,
+                ).pack()
+                tk.Label(
+                    holder,
+                    text="Analyzing selected drives for temp files, caches, and large items.\nPlease wait a moment.",
+                    font=("Segoe UI", 9),
+                    fg=MUTED,
+                    bg=SURFACE,
+                    justify=tk.CENTER,
+                ).pack(pady=(8, 0))
+            else:
+                tk.Label(
+                    holder,
+                    text="Ready to Analyze Storage",
+                    font=("Segoe UI Semibold", 13),
+                    fg=TEXT,
+                    bg=SURFACE,
+                ).pack()
+                tk.Label(
+                    holder,
+                    text="Choose one or more target drives on the left panel, then click\n“Scan Selected Drives” to inspect junk files and large folders.",
+                    font=("Segoe UI", 9),
+                    fg=MUTED,
+                    bg=SURFACE,
+                    justify=tk.CENTER,
+                ).pack(pady=(8, 0))
             return
 
         cat = self.active_filter
@@ -1531,14 +1703,14 @@ class SmartCleanApp(tk.Tk):
             self.warn_banner.pack_forget()
 
     def select_safe(self):
-        if not self.has_scanned:
+        if self.is_busy or not self.has_scanned:
             return
         for item in self.items:
             item["checked"] = item["risk"] == "safe"
         self._refresh_visible_checks()
 
     def deselect_all(self):
-        if not self.has_scanned:
+        if self.is_busy or not self.has_scanned:
             return
         for item in self.items:
             item["checked"] = False
@@ -1598,45 +1770,92 @@ class SmartCleanApp(tk.Tk):
         self.is_busy = True
         self.start_scan_btn.configure_btn(enabled=False)
         self.clean_btn.configure_btn(enabled=False, text="Cleaning...")
-        self.progress.pack(fill=tk.X, after=self.footer_divider)
-        self.progress.config(mode="determinate", maximum=len(targets), value=0)
+        self._set_prog_determinate(0, len(targets))
         to_recycle = self.recycle_enabled
 
         def worker():
+            try:
+                ctypes.windll.ole32.CoInitialize(None)
+            except Exception:
+                pass
             freed = 0
             logs = []
-            for step, item in enumerate(targets, 1):
-                self.after(
-                    0,
-                    lambda n=item["name"], s=step: (
-                        self.header_status.config(text=f"Cleaning: {n}...", fg=AMBER),
-                        self.progress.config(value=s),
-                    ),
-                )
-                if item.get("is_recycle_bin"):
-                    ok, msg = empty_recycle_bin()
-                elif item["keep_folder"]:
-                    ok, msg = clear_folder_contents(item["path"], to_recycle)
-                else:
-                    ok, msg = (
-                        move_to_recycle_bin(item["path"])
-                        if to_recycle
-                        else delete_permanently(item["path"])
+            try:
+                for step, item in enumerate(targets, 1):
+                    self.after(
+                        0,
+                        lambda n=item["name"], s=step, t=len(targets): (
+                            self.header_status.config(text=f"Cleaning: {n}...", fg=AMBER),
+                            self._set_prog_determinate(s, t),
+                        ),
                     )
-                if ok:
-                    freed += item["size"]
-                logs.append(f"{'✓' if ok else '✗'} {item['name']}: {msg}")
+                    if item.get("is_recycle_bin"):
+                        ok, msg = empty_recycle_bin()
+                        delta = item["size"] if ok else 0
+                        after_sz = 0 if ok else item["size"]
+                    else:
+                        p_obj = Path(item["path"])
+                        before_sz = (
+                            dir_size_bytes(p_obj)
+                            if p_obj.is_dir()
+                            else (p_obj.stat().st_size if p_obj.exists() else 0)
+                        )
+                        if item["keep_folder"]:
+                            ok, msg = clear_folder_contents(item["path"], to_recycle)
+                        else:
+                            ok, msg = (
+                                move_to_recycle_bin(item["path"])
+                                if to_recycle
+                                else delete_permanently(item["path"])
+                            )
+                        after_sz = (
+                            dir_size_bytes(p_obj)
+                            if p_obj.is_dir()
+                            else (p_obj.stat().st_size if p_obj.exists() else 0)
+                        )
+                        delta = max(0, before_sz - after_sz)
+                    item["_after_size"] = after_sz
+                    item["_cleaned_ok"] = ok
+                    freed += delta
+                    logs.append(f"{'✓' if ok else '✗'} {item['name']}: {msg}")
+            finally:
+                try:
+                    ctypes.windll.ole32.CoUninitialize()
+                except Exception:
+                    pass
             self.after(0, lambda: self._on_clean_done(freed, logs))
 
         threading.Thread(target=worker, daemon=True).start()
 
     def _on_clean_done(self, freed: int, logs: list[str]):
         self.is_busy = False
-        self.progress.pack_forget()
+        self._stop_prog()
         self.start_scan_btn.configure_btn(enabled=True)
         self.clean_btn.configure_btn(enabled=False, text="Clean Selected")
+
+        # Update items in-place instantly (no 2-minute blocking rescan)
+        updated_items = []
+        for item in self.items:
+            if item["checked"]:
+                after_sz = item.pop("_after_size", 0)
+                item.pop("_cleaned_ok", None)
+                item["checked"] = False
+                if after_sz >= 5 * 1024**2:
+                    item["size"] = after_sz
+                    updated_items.append(item)
+            else:
+                updated_items.append(item)
+        self.items = updated_items
+
         self.refresh_drives(init_select_all=False)
-        self.header_status.config(text=f"Done! Freed {format_size(freed)}", fg=GREEN)
+        self.res_count_lbl.config(text=f"{len(self.items)} items found")
+        self._style_filter_chips()
+        self._render_cards()
+        self._update_selected_summary()
+        self.header_status.config(
+            text=f"Cleaned! Freed {format_size(freed)} • {len(self.items)} items remaining",
+            fg=GREEN,
+        )
         summary = "\n".join(logs[:18])
         if len(logs) > 18:
             summary += f"\n... and {len(logs) - 18} more items."
@@ -1644,7 +1863,6 @@ class SmartCleanApp(tk.Tk):
             "Cleanup Complete",
             f"Cleanup finished!\nSpace freed: {format_size(freed)}\n\n{summary}",
         )
-        self.start_scan()
 
 
 if __name__ == "__main__":
