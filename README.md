@@ -4,6 +4,7 @@ A lightweight, standalone Windows 10/11 storage cleaner with a modern dark UI. D
 
 ## Features
 
+- **Single-Screen Dashboard (v2.2):** A big storage ring shows the combined usage of the drives you pick, with drive selectors on the left and filterable scan results on the right. No sidebar, no page switching.
 - **Manual Drive Selection:** Choose which drives to scan (`C:`, `D:`, `E:`, or all fixed drives) from the Home screen before scanning.
 - **Clear Risk Labels:**
   - **SAFE:** Temp files, Shader Caches (DirectX / NVIDIA / AMD), CrashDumps, leftover app updaters, and Recycle Bin.
