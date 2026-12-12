@@ -511,43 +511,184 @@ def scan_system(progress_cb=None, selected_drives: set[str] | None = None) -> li
 
 
 
+
 # ---------------------------------------------------------------------------
-# Minimal Dashboard UI (single screen, storage ring, no sidebar)
+# Polished Minimal Dashboard UI (Single-Screen, Aligned Grid, Rounded Controls)
 # ---------------------------------------------------------------------------
 import math
 
 BG = "#0B0E14"
-PANEL = "#121722"
-PANEL_ALT = "#192030"
-BORDER = "#222A3B"
-TRACK = "#1C2333"
-DANGER_BG = "#2A121B"
+SURFACE = "#111622"
+SURFACE_ALT = "#171E2E"
+CARD = "#131926"
+CARD_HOVER = "#1A2233"
+BORDER = "#1F283A"
+BORDER_LIGHT = "#2B364D"
+TRACK = "#1B2232"
+DANGER_BG = "#28121B"
 DANGER_BORDER = "#881337"
 
-ACCENT = "#22D3EE"
-ACCENT_HOVER = "#67E8F9"
-GREEN = "#34D399"
-AMBER = "#FBBF24"
+ACCENT = "#0EA5E9"
+ACCENT_HOVER = "#38BDF8"
+ACCENT_DARK = "#0C3B54"
+GREEN = "#10B981"
+GREEN_BG = "#062C22"
+AMBER = "#F59E0B"
+AMBER_BG = "#362304"
 RED = "#F43F5E"
+RED_HOVER = "#FB7185"
+RED_BG = "#3D0A18"
+DISABLED_BG = "#1D2433"
+DISABLED_FG = "#5A657A"
 TEXT = "#F1F5F9"
-MUTED = "#7C8799"
+MUTED = "#8793A6"
 
 RISK_BADGE = {
-    "safe": ("SAFE", GREEN, "#06281D"),
-    "caution": ("CHECK FIRST", AMBER, "#3A2705"),
-    "danger": ("HIGH RISK", RED, "#4C0519"),
+    "safe": ("SAFE", GREEN, GREEN_BG),
+    "caution": ("CHECK FIRST", AMBER, AMBER_BG),
+    "danger": ("HIGH RISK", RED, RED_BG),
 }
 
-RING = 236
+RING_SIZE = 168
 FILTERS = ["All", "Safe", "Dev Cache", "Downloads", "AppData", "Other Drives"]
+
+
+def make_rounded_rect_img(
+    w: int,
+    h: int,
+    radius: int,
+    fill: str,
+    outline: str | None = None,
+    outline_width: int = 1,
+) -> ImageTk.PhotoImage:
+    """Render an anti-aliased rounded rectangle using 4x supersampling."""
+    s = 4
+    img = Image.new("RGBA", (w * s, h * s), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    pad = outline_width * s if outline else 0
+    d.rounded_rectangle(
+        [pad, pad, w * s - 1 - pad, h * s - 1 - pad],
+        radius=radius * s,
+        fill=fill,
+        outline=outline,
+        width=outline_width * s if outline else 0,
+    )
+    return ImageTk.PhotoImage(img.resize((w, h), Image.Resampling.LANCZOS))
+
+
+class RoundedButton(tk.Canvas):
+    """Crisp anti-aliased rounded button widget."""
+
+    def __init__(
+        self,
+        parent,
+        text: str,
+        width: int,
+        height: int,
+        radius: int = 8,
+        bg_color: str = ACCENT,
+        hover_color: str = ACCENT_HOVER,
+        fg_color: str = "#FFFFFF",
+        outline_color: str | None = None,
+        parent_bg: str = SURFACE,
+        font=("Segoe UI Semibold", 9),
+        command=None,
+    ):
+        super().__init__(
+            parent,
+            width=width,
+            height=height,
+            bg=parent_bg,
+            highlightthickness=0,
+            bd=0,
+            cursor="hand2",
+        )
+        self.w = width
+        self.h = height
+        self.radius = radius
+        self.bg_color = bg_color
+        self.hover_color = hover_color
+        self.fg_color = fg_color
+        self.outline_color = outline_color
+        self.command = command
+        self.enabled = True
+        self.text = text
+
+        self._img_normal = None
+        self._img_hover = None
+        self._img_disabled = None
+        self._rebuild_images()
+
+        self._bg_id = self.create_image(0, 0, anchor="nw", image=self._img_normal)
+        self._txt_id = self.create_text(
+            width // 2, height // 2, text=text, font=font, fill=fg_color
+        )
+
+        self.bind("<Enter>", self._on_enter)
+        self.bind("<Leave>", self._on_leave)
+        self.bind("<Button-1>", self._on_click)
+
+    def _rebuild_images(self):
+        self._img_normal = make_rounded_rect_img(
+            self.w, self.h, self.radius, self.bg_color, self.outline_color
+        )
+        self._img_hover = make_rounded_rect_img(
+            self.w, self.h, self.radius, self.hover_color, self.outline_color
+        )
+        self._img_disabled = make_rounded_rect_img(
+            self.w, self.h, self.radius, DISABLED_BG, BORDER
+        )
+
+    def _on_enter(self, _e):
+        if self.enabled:
+            self.itemconfig(self._bg_id, image=self._img_hover)
+
+    def _on_leave(self, _e):
+        if self.enabled:
+            self.itemconfig(self._bg_id, image=self._img_normal)
+
+    def _on_click(self, _e):
+        if self.enabled and self.command:
+            self.command()
+
+    def configure_btn(
+        self,
+        enabled: bool | None = None,
+        text: str | None = None,
+        bg_color: str | None = None,
+        hover_color: str | None = None,
+        fg_color: str | None = None,
+    ):
+        if bg_color is not None:
+            self.bg_color = bg_color
+        if hover_color is not None:
+            self.hover_color = hover_color
+        if bg_color is not None or hover_color is not None:
+            self._rebuild_images()
+        if text is not None:
+            self.text = text
+            self.itemconfig(self._txt_id, text=text)
+        if fg_color is not None:
+            self.fg_color = fg_color
+        if enabled is not None:
+            self.enabled = enabled
+
+        if self.enabled:
+            self.config(cursor="hand2")
+            self.itemconfig(self._bg_id, image=self._img_normal)
+            self.itemconfig(self._txt_id, fill=self.fg_color)
+        else:
+            self.config(cursor="arrow")
+            self.itemconfig(self._bg_id, image=self._img_disabled)
+            self.itemconfig(self._txt_id, fill=DISABLED_FG)
 
 
 class SmartCleanApp(tk.Tk):
     def __init__(self):
         super().__init__()
         self.title("SmartClean")
-        self.geometry("980x640")
-        self.minsize(900, 600)
+        self.geometry("1020x670")
+        self.minsize(940, 620)
         self.configure(bg=BG)
 
         self._load_assets()
@@ -592,243 +733,382 @@ class SmartCleanApp(tk.Tk):
         style.theme_use("clam")
         style.configure(
             "Slim.Horizontal.TProgressbar",
-            troughcolor=PANEL,
+            troughcolor=BG,
             background=ACCENT,
             borderwidth=0,
             thickness=3,
         )
+        style.configure(
+            "Dark.Vertical.TScrollbar",
+            gripcount=0,
+            background="#252E42",
+            darkcolor="#252E42",
+            lightcolor="#252E42",
+            troughcolor=BG,
+            bordercolor=BG,
+            arrowcolor=MUTED,
+            arrowsize=12,
+        )
+        style.map(
+            "Dark.Vertical.TScrollbar",
+            background=[("active", "#36435E"), ("pressed", ACCENT)],
+        )
 
     # -----------------------------------------------------------------------
-    # Layout
+    # Main Layout (Header + 2-Column Body + Footer)
     # -----------------------------------------------------------------------
 
     def _build_layout(self):
-        # Header
-        header = tk.Frame(self, bg=BG, padx=24, pady=14)
+        # 1. Top Header Bar
+        header = tk.Frame(self, bg=BG, padx=24, pady=12)
         header.pack(fill=tk.X)
-        tk.Label(header, image=self.img_logo, bg=BG).pack(side=tk.LEFT)
+
+        brand = tk.Frame(header, bg=BG)
+        brand.pack(side=tk.LEFT)
+        tk.Label(brand, image=self.img_logo, bg=BG).pack(side=tk.LEFT)
+
+        title_col = tk.Frame(brand, bg=BG, padx=10)
+        title_col.pack(side=tk.LEFT)
+        top_t = tk.Frame(title_col, bg=BG)
+        top_t.pack(anchor="w")
         tk.Label(
-            header, text="SmartClean", font=("Segoe UI Semibold", 14), fg=TEXT, bg=BG, padx=10
+            top_t, text="SmartClean", font=("Segoe UI Semibold", 14), fg=TEXT, bg=BG
         ).pack(side=tk.LEFT)
         tk.Label(
-            header, text="v2.2", font=("Segoe UI", 8), fg=MUTED, bg=BG
-        ).pack(side=tk.LEFT, pady=(4, 0))
-
-        self.rescan_btn = tk.Button(
-            header,
-            text="Rescan",
-            font=("Segoe UI Semibold", 8),
-            bg=PANEL,
+            top_t,
+            text="v2.2",
+            font=("Segoe UI Semibold", 7),
             fg=ACCENT,
-            activebackground=PANEL_ALT,
-            activeforeground=TEXT,
-            relief=tk.FLAT,
-            bd=0,
-            padx=14,
-            pady=5,
-            cursor="hand2",
-            command=self.start_scan,
-            state=tk.DISABLED,
-        )
-        self.rescan_btn.pack(side=tk.RIGHT)
-
-        # Bottom bar (packed first so it stays at the bottom)
-        self.progress = ttk.Progressbar(
-            self, style="Slim.Horizontal.TProgressbar", mode="indeterminate"
-        )
-        self.progress.pack(fill=tk.X, side=tk.BOTTOM, padx=24)
-
-        bottom = tk.Frame(self, bg=PANEL, padx=24, pady=12)
-        bottom.pack(fill=tk.X, side=tk.BOTTOM)
-
-        rb_row = tk.Frame(bottom, bg=PANEL, cursor="hand2")
-        rb_row.pack(side=tk.LEFT)
-        self.rb_chk_lbl = tk.Label(rb_row, image=self.img_chk_on, bg=PANEL)
-        self.rb_chk_lbl.pack(side=tk.LEFT, padx=(0, 8))
-        rb_txt = tk.Label(
-            rb_row, text="Move to Recycle Bin", font=("Segoe UI", 8), fg=TEXT, bg=PANEL
-        )
-        rb_txt.pack(side=tk.LEFT)
-        for w in (rb_row, self.rb_chk_lbl, rb_txt):
-            w.bind("<Button-1>", self._toggle_recycle)
-
-        self.status_label = tk.Label(
-            bottom,
-            text="Select drives, then press Scan.",
+            bg=ACCENT_DARK,
+            padx=6,
+            pady=1,
+        ).pack(side=tk.LEFT, padx=(8, 0), pady=(2, 0))
+        tk.Label(
+            title_col,
+            text="Windows Storage Analyzer & Safe Cleanup",
             font=("Segoe UI", 8),
             fg=MUTED,
-            bg=PANEL,
-            anchor="w",
-            padx=18,
-        )
-        self.status_label.pack(side=tk.LEFT, fill=tk.X, expand=True)
+            bg=BG,
+        ).pack(anchor="w")
 
-        self.clean_btn = tk.Button(
-            bottom,
-            text="Clean Selected",
+        # Right status pill in header
+        self.header_status = tk.Label(
+            header,
+            text="Ready to scan",
+            font=("Segoe UI", 8),
+            fg=MUTED,
+            bg=SURFACE,
+            padx=12,
+            pady=5,
+            highlightthickness=1,
+            highlightbackground=BORDER,
+        )
+        self.header_status.pack(side=tk.RIGHT)
+
+        # 2. Footer Action Bar (packed bottom-first for rock-solid anchoring)
+        footer_wrap = tk.Frame(self, bg=SURFACE)
+        footer_wrap.pack(fill=tk.X, side=tk.BOTTOM)
+        self.footer_divider = tk.Frame(footer_wrap, bg=BORDER, height=1)
+        self.footer_divider.pack(fill=tk.X)
+
+        self.progress = ttk.Progressbar(
+            footer_wrap, style="Slim.Horizontal.TProgressbar", mode="indeterminate"
+        )
+        # Progressbar hidden when idle so no stray blue block appears
+
+        footer = tk.Frame(footer_wrap, bg=SURFACE, padx=24, pady=12)
+        footer.pack(fill=tk.X)
+
+        # Left: Recycle Bin toggle
+        rb_box = tk.Frame(footer, bg=SURFACE, cursor="hand2")
+        rb_box.pack(side=tk.LEFT)
+        self.rb_chk_lbl = tk.Label(rb_box, image=self.img_chk_on, bg=SURFACE)
+        self.rb_chk_lbl.pack(side=tk.LEFT, padx=(0, 10))
+        rb_text_col = tk.Frame(rb_box, bg=SURFACE)
+        rb_text_col.pack(side=tk.LEFT)
+        rb_t1 = tk.Label(
+            rb_text_col,
+            text="Move to Recycle Bin",
             font=("Segoe UI Semibold", 9),
-            bg="#262B38",
-            fg="#64748B",
-            activebackground="#FB7185",
-            activeforeground=TEXT,
-            relief=tk.FLAT,
-            bd=0,
-            padx=20,
-            pady=8,
-            cursor="hand2",
-            state=tk.DISABLED,
+            fg=TEXT,
+            bg=SURFACE,
+            anchor="w",
+        )
+        rb_t1.pack(anchor="w")
+        rb_t2 = tk.Label(
+            rb_text_col,
+            text="Recommended — deleted items remain recoverable",
+            font=("Segoe UI", 7),
+            fg=MUTED,
+            bg=SURFACE,
+            anchor="w",
+        )
+        rb_t2.pack(anchor="w")
+        for w in (rb_box, self.rb_chk_lbl, rb_t1, rb_t2):
+            w.bind("<Button-1>", self._toggle_recycle)
+
+        # Right: Selected summary + Clean RoundedButton
+        self.clean_btn = RoundedButton(
+            footer,
+            text="Clean Selected",
+            width=142,
+            height=36,
+            radius=8,
+            bg_color=RED,
+            hover_color=RED_HOVER,
+            fg_color="#FFFFFF",
+            parent_bg=SURFACE,
+            font=("Segoe UI Semibold", 9),
             command=self.start_clean,
         )
+        self.clean_btn.configure_btn(enabled=False)
         self.clean_btn.pack(side=tk.RIGHT)
 
         self.selected_label = tk.Label(
-            bottom,
+            footer,
             text="0 B selected",
             font=("Segoe UI Semibold", 9),
-            fg=TEXT,
-            bg=PANEL,
-            padx=14,
+            fg=MUTED,
+            bg=SURFACE,
+            padx=16,
         )
         self.selected_label.pack(side=tk.RIGHT)
 
-        # Body: left dashboard card + right results
+        # 3. Main 2-Column Body
         body = tk.Frame(self, bg=BG, padx=24)
-        body.pack(fill=tk.BOTH, expand=True, pady=(0, 14))
+        body.pack(fill=tk.BOTH, expand=True, pady=(2, 14))
 
         self._build_left_card(body)
         self._build_right_panel(body)
 
     def _build_left_card(self, parent):
         left = tk.Frame(
-            parent, bg=PANEL, width=316, padx=20, pady=18,
-            highlightthickness=1, highlightbackground=BORDER,
+            parent,
+            bg=SURFACE,
+            width=308,
+            padx=18,
+            pady=16,
+            highlightthickness=1,
+            highlightbackground=BORDER,
         )
-        left.pack(side=tk.LEFT, fill=tk.Y, padx=(0, 16))
+        left.pack(side=tk.LEFT, fill=tk.Y, padx=(0, 18))
         left.pack_propagate(False)
 
+        # Storage Overview Header
         tk.Label(
-            left, text="STORAGE", font=("Segoe UI Semibold", 8), fg=MUTED, bg=PANEL, anchor="w"
+            left,
+            text="STORAGE OVERVIEW",
+            font=("Segoe UI Semibold", 8),
+            fg=MUTED,
+            bg=SURFACE,
+            anchor="w",
         ).pack(fill=tk.X)
 
+        # Ring Gauge (compact 168x168 — 2 clean lines inside, pct pill below)
         self.ring_canvas = tk.Canvas(
-            left, width=RING, height=RING, bg=PANEL, highlightthickness=0, bd=0
+            left, width=RING_SIZE, height=RING_SIZE, bg=SURFACE, highlightthickness=0, bd=0
         )
-        self.ring_canvas.pack(pady=(6, 10))
-        self.ring_img_id = self.ring_canvas.create_image(RING // 2, RING // 2, image="")
+        self.ring_canvas.pack(pady=(6, 4))
+        cx = RING_SIZE // 2
+        self.ring_img_id = self.ring_canvas.create_image(cx, cx, image="")
         self.ring_main_id = self.ring_canvas.create_text(
-            RING // 2, RING // 2 - 12, text="--", font=("Segoe UI Semibold", 26), fill=TEXT
+            cx, cx - 8, text="--", font=("Segoe UI Semibold", 20), fill=TEXT
         )
         self.ring_sub_id = self.ring_canvas.create_text(
-            RING // 2, RING // 2 + 18, text="", font=("Segoe UI", 9), fill=MUTED
-        )
-        self.ring_pct_id = self.ring_canvas.create_text(
-            RING // 2, RING // 2 + 40, text="", font=("Segoe UI Semibold", 8), fill=ACCENT
+            cx, cx + 16, text="", font=("Segoe UI", 8), fill=MUTED
         )
 
-        head = tk.Frame(left, bg=PANEL)
-        head.pack(fill=tk.X, pady=(2, 6))
-        tk.Label(
-            head, text="DRIVES TO SCAN", font=("Segoe UI Semibold", 8), fg=MUTED, bg=PANEL
-        ).pack(side=tk.LEFT)
-        self.all_btn = tk.Label(
-            head, text="Select all", font=("Segoe UI", 8), fg=ACCENT, bg=PANEL, cursor="hand2"
-        )
-        self.all_btn.pack(side=tk.RIGHT)
-        self.all_btn.bind("<Button-1>", lambda _e: self.select_all_drives())
-
-        self.chips_frame = tk.Frame(left, bg=PANEL)
-        self.chips_frame.pack(fill=tk.X)
-
-        self.start_scan_btn = tk.Button(
+        self.ring_pct_lbl = tk.Label(
             left,
-            text="Scan",
-            font=("Segoe UI Semibold", 11),
-            bg=ACCENT,
-            fg="#04222A",
-            activebackground=ACCENT_HOVER,
-            activeforeground="#04222A",
-            relief=tk.FLAT,
-            bd=0,
-            pady=11,
+            text="",
+            font=("Segoe UI Semibold", 8),
+            fg=ACCENT,
+            bg=SURFACE_ALT,
+            padx=10,
+            pady=2,
+        )
+        self.ring_pct_lbl.pack(pady=(0, 6))
+
+        # Divider
+        tk.Frame(left, bg=BORDER, height=1).pack(fill=tk.X, pady=(2, 8))
+
+        # Target Drives Header + Select All link
+        drv_hdr = tk.Frame(left, bg=SURFACE)
+        drv_hdr.pack(fill=tk.X, pady=(0, 8))
+        tk.Label(
+            drv_hdr,
+            text="TARGET DRIVES",
+            font=("Segoe UI Semibold", 8),
+            fg=MUTED,
+            bg=SURFACE,
+        ).pack(side=tk.LEFT)
+
+        all_lbl = tk.Label(
+            drv_hdr,
+            text="Select All",
+            font=("Segoe UI Semibold", 8),
+            fg=ACCENT,
+            bg=SURFACE,
             cursor="hand2",
+        )
+        all_lbl.pack(side=tk.RIGHT)
+        all_lbl.bind("<Button-1>", lambda _e: self.select_all_drives())
+
+        # Bottom Scan Button anchored first so it NEVER clips
+        self.start_scan_btn = RoundedButton(
+            left,
+            text="Scan Selected Drives",
+            width=270,
+            height=40,
+            radius=9,
+            bg_color=ACCENT,
+            hover_color=ACCENT_HOVER,
+            fg_color="#FFFFFF",
+            parent_bg=SURFACE,
+            font=("Segoe UI Semibold", 10),
             command=self.start_scan,
         )
-        self.start_scan_btn.pack(side=tk.BOTTOM, fill=tk.X)
+        self.start_scan_btn.pack(side=tk.BOTTOM, pady=(8, 0))
 
         tk.Label(
             left,
-            text="Nothing is deleted until you review\nand confirm the items.",
-            font=("Segoe UI", 8),
+            text="Review items before anything is removed.",
+            font=("Segoe UI", 7),
             fg=MUTED,
-            bg=PANEL,
-            justify=tk.CENTER,
-        ).pack(side=tk.BOTTOM, pady=(0, 10))
+            bg=SURFACE,
+        ).pack(side=tk.BOTTOM, pady=(6, 0))
+
+        # Scrollable/clean container for Drive Chips in middle
+        self.chips_frame = tk.Frame(left, bg=SURFACE)
+        self.chips_frame.pack(fill=tk.BOTH, expand=True)
 
     def _build_right_panel(self, parent):
         right = tk.Frame(parent, bg=BG)
         right.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
 
+        # Toolbar Row: Title on left, Select Safe + Clear All pill buttons on right
         top = tk.Frame(right, bg=BG)
-        top.pack(fill=tk.X, pady=(0, 8))
+        top.pack(fill=tk.X, pady=(0, 10))
+
+        title_wrap = tk.Frame(top, bg=BG)
+        title_wrap.pack(side=tk.LEFT)
         tk.Label(
-            top, text="Results", font=("Segoe UI Semibold", 12), fg=TEXT, bg=BG
+            title_wrap,
+            text="Scan Results",
+            font=("Segoe UI Semibold", 13),
+            fg=TEXT,
+            bg=BG,
         ).pack(side=tk.LEFT)
+        self.res_count_lbl = tk.Label(
+            title_wrap,
+            text="",
+            font=("Segoe UI", 8),
+            fg=MUTED,
+            bg=BG,
+            padx=10,
+        )
+        self.res_count_lbl.pack(side=tk.LEFT, pady=(3, 0))
 
-        sel_row = tk.Frame(top, bg=BG)
-        sel_row.pack(side=tk.RIGHT)
-        for text, cmd, color in (
-            ("Select safe", self.select_safe, GREEN),
-            ("Clear", self.deselect_all, MUTED),
-        ):
-            b = tk.Label(sel_row, text=text, font=("Segoe UI", 8), fg=color, bg=BG, cursor="hand2", padx=6)
-            b.pack(side=tk.LEFT)
-            b.bind("<Button-1>", lambda _e, c=cmd: c())
+        btn_group = tk.Frame(top, bg=BG)
+        btn_group.pack(side=tk.RIGHT)
 
-        # Filter chips
-        chips = tk.Frame(right, bg=BG)
-        chips.pack(fill=tk.X, pady=(0, 8))
+        self.btn_clear_all = RoundedButton(
+            btn_group,
+            text="Clear All",
+            width=82,
+            height=28,
+            radius=6,
+            bg_color=SURFACE,
+            hover_color=SURFACE_ALT,
+            fg_color=MUTED,
+            outline_color=BORDER_LIGHT,
+            parent_bg=BG,
+            font=("Segoe UI", 8),
+            command=self.deselect_all,
+        )
+        self.btn_clear_all.pack(side=tk.RIGHT)
+
+        self.btn_select_safe = RoundedButton(
+            btn_group,
+            text="Select Safe",
+            width=92,
+            height=28,
+            radius=6,
+            bg_color=GREEN_BG,
+            hover_color="#093D2F",
+            fg_color=GREEN,
+            outline_color="#115E46",
+            parent_bg=BG,
+            font=("Segoe UI Semibold", 8),
+            command=self.select_safe,
+        )
+        self.btn_select_safe.pack(side=tk.RIGHT, padx=(0, 8))
+
+        # Filter Tabs Bar
+        tabs_bar = tk.Frame(right, bg=SURFACE, padx=6, pady=5, highlightthickness=1, highlightbackground=BORDER)
+        tabs_bar.pack(fill=tk.X, pady=(0, 10))
+
         for name in FILTERS:
             lbl = tk.Label(
-                chips,
+                tabs_bar,
                 text=name,
                 font=("Segoe UI", 8),
-                bg=PANEL,
+                bg=SURFACE,
                 fg=MUTED,
-                padx=11,
+                padx=10,
                 pady=4,
                 cursor="hand2",
             )
-            lbl.pack(side=tk.LEFT, padx=(0, 6))
+            lbl.pack(side=tk.LEFT, padx=(0, 4))
             lbl.bind("<Button-1>", lambda _e, n=name: self.set_filter(n))
             self.filter_chips[name] = {"lbl": lbl}
         self._style_filter_chips()
 
+        # High Risk Warning Banner (shown only when danger items are checked)
         self.warn_banner = tk.Frame(
-            right, bg=DANGER_BG, padx=10, pady=6,
-            highlightthickness=1, highlightbackground=DANGER_BORDER,
+            right,
+            bg=DANGER_BG,
+            padx=12,
+            pady=7,
+            highlightthickness=1,
+            highlightbackground=DANGER_BORDER,
         )
         self.warn_label = tk.Label(
-            self.warn_banner, text="", font=("Segoe UI Semibold", 8),
-            fg="#FDA4AF", bg=DANGER_BG, anchor="w",
+            self.warn_banner,
+            text="",
+            font=("Segoe UI Semibold", 8),
+            fg="#FDA4AF",
+            bg=DANGER_BG,
+            anchor="w",
         )
         self.warn_label.pack(fill=tk.X)
 
+        # Results Scrollable Container
         self.list_wrap = tk.Frame(right, bg=BG)
         self.list_wrap.pack(fill=tk.BOTH, expand=True)
 
         self.canvas = tk.Canvas(self.list_wrap, bg=BG, highlightthickness=0, bd=0)
-        self.scrollbar = ttk.Scrollbar(self.list_wrap, orient="vertical", command=self.canvas.yview)
+        self.scrollbar = ttk.Scrollbar(
+            self.list_wrap,
+            orient="vertical",
+            command=self.canvas.yview,
+            style="Dark.Vertical.TScrollbar",
+        )
         self.cards_frame = tk.Frame(self.canvas, bg=BG)
-        self.cards_window = self.canvas.create_window((0, 0), window=self.cards_frame, anchor="nw")
+        self.cards_window = self.canvas.create_window(
+            (0, 0), window=self.cards_frame, anchor="nw"
+        )
         self.canvas.configure(yscrollcommand=self.scrollbar.set)
         self.canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-        self.scrollbar.pack(side=tk.RIGHT, fill=tk.Y, padx=(4, 0))
+        self.scrollbar.pack(side=tk.RIGHT, fill=tk.Y, padx=(6, 0))
 
         self.cards_frame.bind(
-            "<Configure>", lambda _e: self.canvas.configure(scrollregion=self.canvas.bbox("all"))
+            "<Configure>",
+            lambda _e: self.canvas.configure(scrollregion=self.canvas.bbox("all")),
         )
         self.canvas.bind(
-            "<Configure>", lambda e: self.canvas.itemconfig(self.cards_window, width=e.width)
+            "<Configure>",
+            lambda e: self.canvas.itemconfig(self.cards_window, width=e.width),
         )
         self.canvas.bind_all("<MouseWheel>", self._on_mousewheel)
 
@@ -837,31 +1117,29 @@ class SmartCleanApp(tk.Tk):
 
     def _toggle_recycle(self, _event=None):
         self.recycle_enabled = not self.recycle_enabled
-        self.rb_chk_lbl.config(image=self.img_chk_on if self.recycle_enabled else self.img_chk_off)
+        self.rb_chk_lbl.config(
+            image=self.img_chk_on if self.recycle_enabled else self.img_chk_off
+        )
 
     # -----------------------------------------------------------------------
-    # Storage ring + drive chips
+    # Storage Ring & Drive Selector Chips
     # -----------------------------------------------------------------------
 
     def _make_ring_image(self, pct: float, color: str):
         s = 4
-        size = RING * s
-        w = 18 * s
+        size = RING_SIZE * s
+        w = 10 * s
         img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
         d = ImageDraw.Draw(img)
-        pad = w // 2 + 4 * s
+        pad = w // 2 + 6 * s
         box = [pad, pad, size - pad, size - pad]
         d.arc(box, 0, 360, fill=TRACK, width=w)
         if pct > 0:
             end = -90 + 360 * min(pct, 100) / 100
             d.arc(box, -90, end, fill=color, width=w)
-            r = (size - 2 * pad) / 2
-            c = size / 2
-            for ang in (-90, end):
-                x = c + r * math.cos(math.radians(ang))
-                y = c + r * math.sin(math.radians(ang))
-                d.ellipse([x - w / 2, y - w / 2, x + w / 2, y + w / 2], fill=color)
-        return ImageTk.PhotoImage(img.resize((RING, RING), Image.Resampling.LANCZOS))
+        return ImageTk.PhotoImage(
+            img.resize((RING_SIZE, RING_SIZE), Image.Resampling.LANCZOS)
+        )
 
     def update_ring(self):
         sel = [d for d in self.drives if d["letter"].upper() in self.selected_drives]
@@ -870,7 +1148,7 @@ class SmartCleanApp(tk.Tk):
             self.ring_canvas.itemconfig(self.ring_img_id, image=self.ring_photo)
             self.ring_canvas.itemconfig(self.ring_main_id, text="--")
             self.ring_canvas.itemconfig(self.ring_sub_id, text="select a drive")
-            self.ring_canvas.itemconfig(self.ring_pct_id, text="")
+            self.ring_pct_lbl.config(text="No drive selected", fg=MUTED)
             return
         total = sum(d["total"] for d in sel)
         used = sum(d["used"] for d in sel)
@@ -882,7 +1160,7 @@ class SmartCleanApp(tk.Tk):
         self.ring_canvas.itemconfig(self.ring_main_id, text=f"{free:.1f} GB")
         self.ring_canvas.itemconfig(self.ring_sub_id, text=f"free of {total:.0f} GB")
         names = " + ".join(sorted(d["letter"] for d in sel))
-        self.ring_canvas.itemconfig(self.ring_pct_id, text=f"{pct:.0f}% USED  ·  {names}", fill=color)
+        self.ring_pct_lbl.config(text=f"{pct:.0f}% USED  •  {names}", fg=color)
 
     def refresh_drives(self, init_select_all: bool = False):
         for w in self.chips_frame.winfo_children():
@@ -896,25 +1174,63 @@ class SmartCleanApp(tk.Tk):
 
         for drv in self.drives:
             ltr = drv["letter"].upper()
-            dot = (
-                self.img_dot_red if drv["free"] < 15
+            dot_col = RED if drv["free"] < 15 else (AMBER if drv["free"] < 30 else GREEN)
+            dot_img = (
+                self.img_dot_red
+                if drv["free"] < 15
                 else (self.img_dot_amber if drv["free"] < 30 else self.img_dot_green)
             )
-            row = tk.Frame(self.chips_frame, bg=PANEL_ALT, padx=10, pady=7, cursor="hand2",
-                           highlightthickness=1)
-            row.pack(fill=tk.X, pady=(0, 6))
-            chk = tk.Label(row, bg=PANEL_ALT)
+
+            row = tk.Frame(
+                self.chips_frame,
+                bg=SURFACE_ALT,
+                padx=10,
+                pady=5,
+                cursor="hand2",
+                highlightthickness=1,
+                highlightbackground=BORDER,
+            )
+            row.pack(fill=tk.X, pady=(0, 5))
+
+            top = tk.Frame(row, bg=SURFACE_ALT)
+            top.pack(fill=tk.X)
+
+            chk = tk.Label(top, bg=SURFACE_ALT)
             chk.pack(side=tk.LEFT, padx=(0, 8))
-            dot_lbl = tk.Label(row, image=dot, bg=PANEL_ALT)
+            dot_lbl = tk.Label(top, image=dot_img, bg=SURFACE_ALT)
             dot_lbl.pack(side=tk.LEFT, padx=(0, 6))
-            name = tk.Label(row, text=drv["letter"], font=("Segoe UI Semibold", 9), bg=PANEL_ALT)
+            name = tk.Label(
+                top, text=f"Drive {drv['letter']}", font=("Segoe UI Semibold", 9), bg=SURFACE_ALT
+            )
             name.pack(side=tk.LEFT)
-            info = tk.Label(row, text=f"{drv['free']:.1f} GB free", font=("Segoe UI", 8),
-                            fg=MUTED, bg=PANEL_ALT)
+            info = tk.Label(
+                top,
+                text=f"{drv['free']:.1f} GB free",
+                font=("Segoe UI Semibold", 8),
+                fg=dot_col,
+                bg=SURFACE_ALT,
+            )
             info.pack(side=tk.RIGHT)
-            for w in (row, chk, dot_lbl, name, info):
+
+            # Mini drive capacity bar
+            bar_bg = tk.Frame(row, bg=BG, height=2)
+            bar_bg.pack(fill=tk.X, pady=(4, 0))
+            bar_bg.pack_propagate(False)
+            pct = max(2, min(100, int(drv["pct"])))
+            tk.Frame(bar_bg, bg=dot_col, height=2).place(
+                relx=0, rely=0, relwidth=pct / 100.0, relheight=1
+            )
+
+            targets = (row, top, chk, dot_lbl, name, info)
+            for w in targets:
                 w.bind("<Button-1>", lambda _e, d=ltr: self.toggle_drive(d))
-            self.drive_chips[ltr] = {"row": row, "chk": chk, "name": name, "bg": (row, chk, dot_lbl, name, info)}
+
+            self.drive_chips[ltr] = {
+                "row": row,
+                "chk": chk,
+                "name": name,
+                "bg": targets,
+            }
 
         self._style_drive_chips()
         self.update_ring()
@@ -922,8 +1238,8 @@ class SmartCleanApp(tk.Tk):
     def _style_drive_chips(self):
         for ltr, dc in self.drive_chips.items():
             sel = ltr in self.selected_drives
-            bg = PANEL_ALT if sel else PANEL
-            dc["row"].config(highlightbackground=ACCENT if sel else BORDER, highlightcolor=ACCENT)
+            bg = SURFACE_ALT if sel else BG
+            dc["row"].config(highlightbackground=ACCENT if sel else BORDER)
             for w in dc["bg"]:
                 w.config(bg=bg)
             dc["chk"].config(image=self.img_chk_on if sel else self.img_chk_off)
@@ -947,7 +1263,7 @@ class SmartCleanApp(tk.Tk):
         self.update_ring()
 
     # -----------------------------------------------------------------------
-    # Filters
+    # Filter Tabs
     # -----------------------------------------------------------------------
 
     def _style_filter_chips(self):
@@ -956,11 +1272,12 @@ class SmartCleanApp(tk.Tk):
             counts[grp] = sum(1 for i in self.items if i["group"] == grp)
         for name, fc in self.filter_chips.items():
             active = name == self.active_filter
-            suffix = f"  {counts.get(name, 0)}" if self.has_scanned else ""
+            suffix = f" ({counts.get(name, 0)})" if self.has_scanned else ""
             fc["lbl"].config(
                 text=name + suffix,
-                bg="#0E3A45" if active else PANEL,
-                fg=ACCENT if active else MUTED,
+                bg=ACCENT_DARK if active else SURFACE,
+                fg=ACCENT_HOVER if active else MUTED,
+                font=("Segoe UI Semibold" if active else "Segoe UI", 8),
             )
 
     def set_filter(self, name: str):
@@ -969,7 +1286,7 @@ class SmartCleanApp(tk.Tk):
         self._render_cards()
 
     # -----------------------------------------------------------------------
-    # Scan
+    # Scan Execution
     # -----------------------------------------------------------------------
 
     def start_scan(self):
@@ -980,17 +1297,20 @@ class SmartCleanApp(tk.Tk):
             return
 
         self.is_busy = True
-        self.start_scan_btn.config(state=tk.DISABLED, text="Scanning...")
-        self.rescan_btn.config(state=tk.DISABLED)
-        self.clean_btn.config(state=tk.DISABLED)
+        self.start_scan_btn.configure_btn(enabled=False, text="Scanning...")
+        self.clean_btn.configure_btn(enabled=False)
         self.warn_banner.pack_forget()
+        self.header_status.config(text="Scanning...", fg=ACCENT)
+        self.progress.pack(fill=tk.X, after=self.footer_divider)
         self.progress.config(mode="indeterminate")
         self.progress.start(10)
         drives_copy = set(self.selected_drives)
 
         def worker():
             found = scan_system(
-                progress_cb=lambda m: self.after(0, lambda msg=m: self.status_label.config(text=msg)),
+                progress_cb=lambda m: self.after(
+                    0, lambda msg=m: self.header_status.config(text=msg)
+                ),
                 selected_drives=drives_copy,
             )
             self.after(0, lambda: self._on_scan_done(found, drives_copy))
@@ -999,22 +1319,28 @@ class SmartCleanApp(tk.Tk):
 
     def _on_scan_done(self, found: list[dict], scanned_drives: set[str]):
         self.progress.stop()
+        self.progress.pack_forget()
         self.items = found
         self.is_busy = False
         self.has_scanned = True
-        self.start_scan_btn.config(state=tk.NORMAL, text="Scan")
-        self.rescan_btn.config(state=tk.NORMAL)
+        self.start_scan_btn.configure_btn(enabled=True, text="Rescan Selected Drives")
         total = sum(i["size"] for i in self.items)
-        self.status_label.config(
-            text=f"Scan [{', '.join(sorted(scanned_drives))}] done: {len(self.items)} items ({format_size(total)})"
+        drv_txt = ", ".join(sorted(scanned_drives))
+        self.header_status.config(
+            text=f"Scanned [{drv_txt}] • {len(self.items)} items ({format_size(total)})",
+            fg=GREEN,
         )
+        self.res_count_lbl.config(text=f"{len(self.items)} items found")
         self._style_filter_chips()
         self._render_cards()
         self._update_selected_summary()
 
     # -----------------------------------------------------------------------
-    # Result cards
+    # Result Cards (Uniform Grid Columns)
     # -----------------------------------------------------------------------
+
+    def _truncate(self, text: str, limit: int) -> str:
+        return text if len(text) <= limit else text[: limit - 3] + "..."
 
     def _render_cards(self):
         for w in self.cards_frame.winfo_children():
@@ -1022,70 +1348,151 @@ class SmartCleanApp(tk.Tk):
         self.card_widgets.clear()
 
         if not self.has_scanned:
-            holder = tk.Frame(self.cards_frame, bg=BG, pady=70)
-            holder.pack(fill=tk.X)
-            tk.Label(holder, text="Ready when you are", font=("Segoe UI Semibold", 13),
-                     fg=TEXT, bg=BG).pack()
-            tk.Label(holder, text="Pick the drives on the left and press Scan.\nResults will appear here.",
-                     font=("Segoe UI", 9), fg=MUTED, bg=BG, justify=tk.CENTER).pack(pady=(6, 0))
+            holder = tk.Frame(self.cards_frame, bg=SURFACE, padx=28, pady=48,
+                              highlightthickness=1, highlightbackground=BORDER)
+            holder.pack(fill=tk.X, pady=40)
+            tk.Label(
+                holder,
+                text="Ready to Analyze Storage",
+                font=("Segoe UI Semibold", 13),
+                fg=TEXT,
+                bg=SURFACE,
+            ).pack()
+            tk.Label(
+                holder,
+                text="Choose one or more target drives on the left panel, then click\n“Scan Selected Drives” to inspect junk files and large folders.",
+                font=("Segoe UI", 9),
+                fg=MUTED,
+                bg=SURFACE,
+                justify=tk.CENTER,
+            ).pack(pady=(8, 0))
             return
 
         cat = self.active_filter
-        filtered = [(i, it) for i, it in enumerate(self.items) if cat == "All" or it["group"] == cat]
+        filtered = [
+            (i, it)
+            for i, it in enumerate(self.items)
+            if cat == "All" or it["group"] == cat
+        ]
         if not filtered:
-            tk.Label(self.cards_frame, text="No items in this category.", font=("Segoe UI", 9),
-                     fg=MUTED, bg=BG, pady=40).pack()
+            tk.Label(
+                self.cards_frame,
+                text="No items found in this category.",
+                font=("Segoe UI", 9),
+                fg=MUTED,
+                bg=BG,
+                pady=48,
+            ).pack()
             return
 
         for idx, item in filtered:
             is_danger = item["risk"] == "danger"
             hot = is_danger and item["checked"]
-            card_bg = DANGER_BG if hot else PANEL
+            card_bg = DANGER_BG if hot else CARD
+
             card = tk.Frame(
-                self.cards_frame, bg=card_bg, padx=12, pady=7, cursor="hand2",
-                highlightthickness=1, highlightbackground=DANGER_BORDER if hot else BORDER,
+                self.cards_frame,
+                bg=card_bg,
+                padx=12,
+                pady=8,
+                cursor="hand2",
+                highlightthickness=1,
+                highlightbackground=DANGER_BORDER if hot else BORDER,
             )
             card.pack(fill=tk.X, pady=(0, 5))
+            card.columnconfigure(1, weight=1)
 
-            chk_img = (self.img_chk_danger if is_danger else self.img_chk_on) if item["checked"] else self.img_chk_off
+            # Col 0: Checkbox
+            chk_img = (
+                (self.img_chk_danger if is_danger else self.img_chk_on)
+                if item["checked"]
+                else self.img_chk_off
+            )
             chk_lbl = tk.Label(card, image=chk_img, bg=card_bg)
-            chk_lbl.pack(side=tk.LEFT, padx=(0, 10))
+            chk_lbl.grid(row=0, column=0, padx=(0, 10), sticky="w")
 
+            # Col 1: Info (Badge + Title, Description)
             info = tk.Frame(card, bg=card_bg)
-            info.pack(side=tk.LEFT, fill=tk.X, expand=True)
+            info.grid(row=0, column=1, sticky="ew")
+
             top_row = tk.Frame(info, bg=card_bg)
             top_row.pack(fill=tk.X)
 
-            b_text, b_fg, b_bg = RISK_BADGE.get(item["risk"], ("INFO", MUTED, PANEL_ALT))
-            badge = tk.Label(top_row, text=b_text, font=("Segoe UI Semibold", 7),
-                             fg=b_fg, bg=b_bg, padx=6, pady=1)
-            badge.pack(side=tk.LEFT, padx=(0, 7))
-            name_lbl = tk.Label(top_row, text=item["name"], font=("Segoe UI Semibold", 9),
-                                fg=TEXT, bg=card_bg, anchor="w")
-            name_lbl.pack(side=tk.LEFT)
+            b_text, b_fg, b_bg = RISK_BADGE.get(item["risk"], ("INFO", MUTED, SURFACE_ALT))
+            badge = tk.Label(
+                top_row,
+                text=b_text,
+                font=("Segoe UI Semibold", 7),
+                fg=b_fg,
+                bg=b_bg,
+                padx=6,
+                pady=1,
+            )
+            badge.pack(side=tk.LEFT, padx=(0, 8))
+
+            name_lbl = tk.Label(
+                top_row,
+                text=self._truncate(item["name"], 46),
+                font=("Segoe UI Semibold", 9),
+                fg=TEXT,
+                bg=card_bg,
+                anchor="w",
+            )
+            name_lbl.pack(side=tk.LEFT, fill=tk.X)
 
             desc_fg = "#FDA4AF" if is_danger else ("#FCD34D" if item["risk"] == "caution" else MUTED)
-            desc_lbl = tk.Label(info, text=item["desc"], font=("Segoe UI", 8),
-                                fg=desc_fg, bg=card_bg, anchor="w")
-            desc_lbl.pack(fill=tk.X, pady=(1, 0))
+            desc_lbl = tk.Label(
+                info,
+                text=self._truncate(item["desc"], 74),
+                font=("Segoe UI", 8),
+                fg=desc_fg,
+                bg=card_bg,
+                anchor="w",
+            )
+            desc_lbl.pack(fill=tk.X, pady=(2, 0))
 
-            right = tk.Frame(card, bg=card_bg)
-            right.pack(side=tk.RIGHT, padx=(8, 0))
-            sz_color = RED if item["size"] >= 2 * 1024**3 else (AMBER if item["size"] >= 500 * 1024**2 else TEXT)
-            sz_lbl = tk.Label(right, text=format_size(item["size"]), font=("Segoe UI Semibold", 9),
-                              fg=sz_color, bg=card_bg)
-            sz_lbl.pack(side=tk.LEFT, padx=(0, 10))
+            # Col 2: Fixed-width right-aligned size
+            sz_color = (
+                RED
+                if item["size"] >= 2 * 1024**3
+                else (AMBER if item["size"] >= 500 * 1024**2 else TEXT)
+            )
+            sz_lbl = tk.Label(
+                card,
+                text=format_size(item["size"]),
+                font=("Segoe UI Semibold", 9),
+                fg=sz_color,
+                bg=card_bg,
+                width=10,
+                anchor="e",
+            )
+            sz_lbl.grid(row=0, column=2, padx=(10, 8), sticky="e")
+
+            # Col 3: Fixed-width Open Folder action
             if not item.get("is_recycle_bin"):
-                tk.Button(
-                    right, image=self.img_folder, bg=PANEL_ALT, activebackground=BORDER,
-                    relief=tk.FLAT, bd=0, padx=6, pady=4, cursor="hand2",
+                open_btn = tk.Button(
+                    card,
+                    image=self.img_folder,
+                    bg=SURFACE_ALT,
+                    activebackground=BORDER_LIGHT,
+                    relief=tk.FLAT,
+                    bd=0,
+                    padx=7,
+                    pady=5,
+                    cursor="hand2",
                     command=lambda p=item["path"]: self._open_path(p),
-                ).pack(side=tk.RIGHT)
+                )
+                open_btn.grid(row=0, column=3, sticky="e")
+            else:
+                spacer = tk.Frame(card, width=30, height=26, bg=card_bg)
+                spacer.grid(row=0, column=3, sticky="e")
 
-            clickable = (card, chk_lbl, info, top_row, badge, name_lbl, desc_lbl, right, sz_lbl)
+            clickable = (card, chk_lbl, info, top_row, badge, name_lbl, desc_lbl, sz_lbl)
             for w in clickable:
                 w.bind("<Button-1>", lambda _e, i=idx: self._toggle_item(i))
-            self.card_widgets.append({"idx": idx, "card": card, "chk": chk_lbl, "bg_targets": clickable})
+            self.card_widgets.append(
+                {"idx": idx, "card": card, "chk": chk_lbl, "bg_targets": clickable}
+            )
 
         self.canvas.yview_moveto(0)
 
@@ -1107,18 +1514,19 @@ class SmartCleanApp(tk.Tk):
         sel = [i for i in self.items if i["checked"]]
         sel_bytes = sum(i["size"] for i in sel)
         danger_count = sum(1 for i in sel if i["risk"] == "danger")
-        self.selected_label.config(text=f"{format_size(sel_bytes)} selected ({len(sel)})")
-        self.clean_btn.config(
-            state=tk.NORMAL if sel else tk.DISABLED,
-            bg=RED if sel else "#262B38",
-            fg=TEXT if sel else "#64748B",
+
+        self.selected_label.config(
+            text=f"{format_size(sel_bytes)}  •  {len(sel)} selected",
+            fg=TEXT if sel else MUTED,
         )
+        self.clean_btn.configure_btn(enabled=bool(sel))
+
         if danger_count > 0:
             self.warn_label.config(
-                text=f"WARNING: {danger_count} HIGH RISK item(s) selected (large app/data folders)!"
+                text=f"WARNING: {danger_count} HIGH RISK item(s) selected — verify they do not contain logins or save data."
             )
             if not self.warn_banner.winfo_ismapped():
-                self.warn_banner.pack(fill=tk.X, pady=(0, 6), before=self.list_wrap)
+                self.warn_banner.pack(fill=tk.X, pady=(0, 8), before=self.list_wrap)
         else:
             self.warn_banner.pack_forget()
 
@@ -1137,23 +1545,27 @@ class SmartCleanApp(tk.Tk):
         self._refresh_visible_checks()
 
     def _refresh_visible_checks(self):
-        badge_bgs = {GREEN, AMBER, RED, "#06281D", "#3A2705", "#4C0519"}
+        badge_bgs = {GREEN, AMBER, RED, GREEN_BG, AMBER_BG, RED_BG}
         for cw in self.card_widgets:
             item = self.items[cw["idx"]]
             checked = item["checked"]
             is_danger = item["risk"] == "danger"
-            new_bg = DANGER_BG if (is_danger and checked) else PANEL
-            cw["card"].config(highlightbackground=DANGER_BORDER if (is_danger and checked) else BORDER)
+            new_bg = DANGER_BG if (is_danger and checked) else CARD
+            cw["card"].config(
+                highlightbackground=DANGER_BORDER if (is_danger and checked) else BORDER
+            )
             for w in cw["bg_targets"]:
                 if w.cget("bg") not in badge_bgs:
                     w.config(bg=new_bg)
             cw["chk"].config(
-                image=(self.img_chk_danger if is_danger else self.img_chk_on) if checked else self.img_chk_off
+                image=(self.img_chk_danger if is_danger else self.img_chk_on)
+                if checked
+                else self.img_chk_off
             )
         self._update_selected_summary()
 
     # -----------------------------------------------------------------------
-    # Clean
+    # Cleanup Execution
     # -----------------------------------------------------------------------
 
     def start_clean(self):
@@ -1165,7 +1577,11 @@ class SmartCleanApp(tk.Tk):
 
         total_bytes = sum(i["size"] for i in targets)
         danger_items = [i["name"] for i in targets if i["risk"] == "danger"]
-        mode_text = "moved to Recycle Bin (recoverable)" if self.recycle_enabled else "PERMANENTLY DELETED"
+        mode_text = (
+            "moved to Recycle Bin (recoverable)"
+            if self.recycle_enabled
+            else "PERMANENTLY DELETED"
+        )
         warn_extra = ""
         if danger_items:
             listed = ", ".join(danger_items[:5])
@@ -1180,9 +1596,9 @@ class SmartCleanApp(tk.Tk):
             return
 
         self.is_busy = True
-        self.start_scan_btn.config(state=tk.DISABLED)
-        self.rescan_btn.config(state=tk.DISABLED)
-        self.clean_btn.config(state=tk.DISABLED)
+        self.start_scan_btn.configure_btn(enabled=False)
+        self.clean_btn.configure_btn(enabled=False, text="Cleaning...")
+        self.progress.pack(fill=tk.X, after=self.footer_divider)
         self.progress.config(mode="determinate", maximum=len(targets), value=0)
         to_recycle = self.recycle_enabled
 
@@ -1193,7 +1609,7 @@ class SmartCleanApp(tk.Tk):
                 self.after(
                     0,
                     lambda n=item["name"], s=step: (
-                        self.status_label.config(text=f"Cleaning: {n}..."),
+                        self.header_status.config(text=f"Cleaning: {n}...", fg=AMBER),
                         self.progress.config(value=s),
                     ),
                 )
@@ -1203,7 +1619,9 @@ class SmartCleanApp(tk.Tk):
                     ok, msg = clear_folder_contents(item["path"], to_recycle)
                 else:
                     ok, msg = (
-                        move_to_recycle_bin(item["path"]) if to_recycle else delete_permanently(item["path"])
+                        move_to_recycle_bin(item["path"])
+                        if to_recycle
+                        else delete_permanently(item["path"])
                     )
                 if ok:
                     freed += item["size"]
@@ -1214,10 +1632,11 @@ class SmartCleanApp(tk.Tk):
 
     def _on_clean_done(self, freed: int, logs: list[str]):
         self.is_busy = False
-        self.start_scan_btn.config(state=tk.NORMAL)
-        self.rescan_btn.config(state=tk.NORMAL)
+        self.progress.pack_forget()
+        self.start_scan_btn.configure_btn(enabled=True)
+        self.clean_btn.configure_btn(enabled=False, text="Clean Selected")
         self.refresh_drives(init_select_all=False)
-        self.status_label.config(text=f"Done! Freed {format_size(freed)}")
+        self.header_status.config(text=f"Done! Freed {format_size(freed)}", fg=GREEN)
         summary = "\n".join(logs[:18])
         if len(logs) > 18:
             summary += f"\n... and {len(logs) - 18} more items."
